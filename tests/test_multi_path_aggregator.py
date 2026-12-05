@@ -302,7 +302,7 @@ class TestParallelKanbanDbEnrichment:
 
 
 class TestParallelTaskLoading:
-    """Tasks from non-primary roots must load when a project is selected from that root."""
+    """Tasks from non-primary roots load when a project from that root is selected."""
 
     def test_tasks_loaded_from_correct_root(self, tmp_path: Path) -> None:
         """_load_tasks must read from the root that owns the selected project."""
@@ -593,62 +593,37 @@ class TestParallelDecisionArtifactLoading:
         first = agg._load_decisions(project_id="proj_a")
         assert {d["id"] for d in first} == {"d_a1"}
 
-        # Now query root_b's project -- must not come back empty or return proj_a's data.
+        # Now query root_b's project: not empty, and not proj_a's data.
         second = agg._load_decisions(project_id="proj_b")
         assert {d["id"] for d in second} == {"d_b1"}
 
-    def test_json_fallback_applies_per_root_not_on_combined_emptiness(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A root needing JSON fallback must not lose its data just because
-        another root succeeded via persistence (Codex finding on cato#50's
-        fix PR: testing whether the combined result across every root is
-        empty, instead of each root independently, hides root_a's
-        JSON-only decisions the moment root_b's persistence succeeds)."""
+    def test_each_roots_decisions_are_read(self, tmp_path: Path) -> None:
+        """Every root's ``decisions.json`` is read, whatever another root holds.
+
+        cato#50 follow-up, kept after Marcus #1024 removed the Marcus import:
+        a root's decisions must never be dropped because another root had
+        some of its own.
+        """
         root_a = _make_marcus_root(tmp_path, "a")
         root_b = _make_marcus_root(tmp_path, "b")
-        # root_a has no sqlite persistence for its project -- only a JSON export.
         (root_a / "data" / "project_history" / "proj_a").mkdir(parents=True)
         _write_decisions_json(
-            root_a,
-            "proj_a",
-            [{"id": "d_a1", "project_id": "proj_a", "what": "chose Y"}],
+            root_a, "proj_a", [{"id": "d_a1", "project_id": "proj_a", "what": "Y"}]
         )
-        # root_b has a real persistence-backed project (no JSON needed).
         (root_b / "data" / "project_history" / "proj_b").mkdir(parents=True)
-
-        class _FakeDecision:
-            def __init__(self, data: dict[str, Any]) -> None:
-                self._data = data
-
-            def to_dict(self) -> dict[str, Any]:
-                return self._data
-
-        class _FakePersistence:
-            async def load_decisions(self, pid: str) -> list[_FakeDecision]:
-                if pid == "proj_b":
-                    return [_FakeDecision({"id": "d_b1", "project_id": "proj_b"})]
-                return []
+        _write_decisions_json(
+            root_b, "proj_b", [{"id": "d_b1", "project_id": "proj_b", "what": "Z"}]
+        )
 
         agg = Aggregator(marcus_roots=[root_a, root_b])
 
-        def _fake_get_persistence(root: Path) -> Any:
-            return _FakePersistence() if root == root_b else None
+        assert {d["id"] for d in agg._load_decisions(project_id=None)} == {
+            "d_a1",
+            "d_b1",
+        }
 
-        monkeypatch.setattr(agg, "_get_marcus_persistence", _fake_get_persistence)
-
-        decisions = agg._load_decisions(project_id=None)
-        ids = {d["id"] for d in decisions}
-        assert "d_b1" in ids, "root_b's persistence-backed decision missing"
-        assert "d_a1" in ids, (
-            "root_a's JSON-fallback decision was dropped because root_b's "
-            "persistence succeeded -- fallback must be evaluated per root"
-        )
-
-    def test_artifact_json_fallback_applies_per_root_not_on_combined_emptiness(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Same fallback-must-be-per-root fix, for artifacts."""
+    def test_each_roots_artifacts_are_read(self, tmp_path: Path) -> None:
+        """Same, for ``artifacts.json``."""
         root_a = _make_marcus_root(tmp_path, "a")
         root_b = _make_marcus_root(tmp_path, "b")
         (root_a / "data" / "project_history" / "proj_a").mkdir(parents=True)
@@ -656,31 +631,13 @@ class TestParallelDecisionArtifactLoading:
             root_a, "proj_a", [{"id": "a_a1", "project_id": "proj_a", "name": "x.md"}]
         )
         (root_b / "data" / "project_history" / "proj_b").mkdir(parents=True)
-
-        class _FakeArtifact:
-            def __init__(self, data: dict[str, Any]) -> None:
-                self._data = data
-
-            def to_dict(self) -> dict[str, Any]:
-                return self._data
-
-        class _FakePersistence:
-            async def load_artifacts(self, pid: str) -> list[_FakeArtifact]:
-                if pid == "proj_b":
-                    return [_FakeArtifact({"id": "a_b1", "project_id": "proj_b"})]
-                return []
+        _write_artifacts_json(
+            root_b, "proj_b", [{"id": "a_b1", "project_id": "proj_b", "name": "y.md"}]
+        )
 
         agg = Aggregator(marcus_roots=[root_a, root_b])
 
-        def _fake_get_persistence(root: Path) -> Any:
-            return _FakePersistence() if root == root_b else None
-
-        monkeypatch.setattr(agg, "_get_marcus_persistence", _fake_get_persistence)
-
-        artifacts = agg._load_artifacts(project_id=None)
-        ids = {a["id"] for a in artifacts}
-        assert "a_b1" in ids, "root_b's persistence-backed artifact missing"
-        assert "a_a1" in ids, (
-            "root_a's JSON-fallback artifact was dropped because root_b's "
-            "persistence succeeded -- fallback must be evaluated per root"
-        )
+        assert {a["id"] for a in agg._load_artifacts(project_id=None)} == {
+            "a_a1",
+            "a_b1",
+        }
