@@ -11,6 +11,16 @@ minimum compatible Marcus version.
 ## [Unreleased]
 
 ### Changed
+- **Cato reads a Marcus run only through the kernel's door** (Marcus issue
+  #1024, kernel contract 2.1.0). From that version Marcus writes its
+  conversation logs and agent-event log under its data directory, so Cato
+  reads `data/logs/conversations/` and `data/logs/agent_events/` in each
+  configured root, and still reads `logs/` for runs made by an older Marcus.
+  Decisions and artifacts are read from
+  `data/project_history/<project_id>/decisions.json` and `artifacts.json`,
+  which the contract names; Cato no longer imports Marcus's
+  `ProjectHistoryPersistence` or replaces one of its methods at run time, and
+  `tests/test_marcus_door.py` fails if any Marcus module is imported again.
 - **The Marcus install path is now configurable per machine.** Cato previously
   hardcoded `/Users/lwgray/dev/marcus` in several places, making it unusable by
   anyone else. The Marcus location is now resolved dynamically: the `MARCUS_ROOT`

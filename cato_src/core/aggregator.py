@@ -175,8 +175,6 @@ class Aggregator:
         self.marcus_root: Path = self.marcus_roots[0]
 
         self.persistence_dir = self.marcus_root / "data" / "marcus_state"
-        self.conversation_logs_dir = self.marcus_root / "logs" / "conversations"
-        self.agent_events_dir = self.marcus_root / "logs" / "agent_events"
 
         self.project_matcher = ProjectMatcher(tolerance=20)
         self.snapshot_version_counter = 0
@@ -205,15 +203,6 @@ class Aggregator:
         self._events_cache: Optional[List[Dict[str, Any]]] = None
         self._events_cache_signature: Optional[Tuple] = None
 
-        # Lazy-initialized Marcus persistence handles, keyed by root. Each
-        # root gets its own ProjectHistoryPersistence instance so a project
-        # living in a non-primary root is not served by the primary root's
-        # data (cato#50). Reused across calls within a root so decisions and
-        # artifacts share one instance instead of paying the init cost twice
-        # per snapshot.
-        self._persistence: Dict[str, Optional[Any]] = {}
-        self._persistence_init_attempted: Dict[str, bool] = {}
-
         # mtime-validated cache for subtasks.json (per marcus_root). Reading
         # the full ~5k-entry file is ~150ms; the file is rewritten atomically
         # by Marcus, so an mtime+size match guarantees identical content.
@@ -222,33 +211,6 @@ class Aggregator:
         ] = {}
 
         logger.info(f"Initialized Aggregator with roots: {self.marcus_roots}")
-
-    def _get_marcus_persistence(self, root: Optional[Path] = None) -> Optional[Any]:
-        """Lazy-load and cache a ProjectHistoryPersistence instance for a given root.
-
-        Cached per root (not globally): a project living in a non-primary
-        root must be served by that root's own persistence instance, not
-        whichever root resolved first (cato#50).
-
-        Returns None if Marcus is not importable (e.g. running standalone).
-        """
-        root = root if root is not None else self.marcus_root
-        key = str(root)
-        if key in self._persistence or self._persistence_init_attempted.get(key):
-            return self._persistence.get(key)
-        self._persistence_init_attempted[key] = True
-        try:
-            import sys
-
-            if key not in sys.path:
-                sys.path.insert(0, key)
-            from src.core.project_history import ProjectHistoryPersistence
-
-            self._persistence[key] = ProjectHistoryPersistence(marcus_root=root)
-        except Exception as e:
-            logger.debug(f"Marcus persistence unavailable for {root}: {e}")
-            self._persistence[key] = None
-        return self._persistence[key]
 
     def _load_subtasks_json_cached(self, root: Path) -> List[Dict[str, Any]]:
         """Read subtasks.json with mtime-validated caching.
@@ -635,7 +597,6 @@ class Aggregator:
 
         return outcomes, timings
 
-    @contextmanager
     def _override_task_ids(
         self,
         persistence: Any,
@@ -674,6 +635,35 @@ class Aggregator:
         finally:
             elapsed_ms = (time.perf_counter() - t0) * 1000
             logger.info(f"[timing] {label}: {elapsed_ms:.1f}ms")
+
+    def _log_dirs(self, root: Path, kind: str) -> List[Path]:
+        """Return the directories one root's ``kind`` logs are in.
+
+        From Marcus kernel contract 2.1.0 the kernel writes its logs under
+        its data directory, ``data/logs/<kind>`` for a checkout; a run made
+        by an older kernel wrote them to ``logs/<kind>`` in the checkout
+        (Marcus issue #1024). Both are read, so old and new runs show up.
+
+        Parameters
+        ----------
+        root : Path
+            A configured Marcus root.
+        kind : str
+            ``"conversations"`` or ``"agent_events"``.
+
+        Returns
+        -------
+        List[Path]
+            The existing directories, the data directory's first.
+        """
+        dirs = [
+            path
+            for path in (root / "data" / "logs" / kind, root / "logs" / kind)
+            if path.exists()
+        ]
+        if not dirs:
+            logger.warning(f"No {kind} logs under {root}")
+        return dirs
 
     def _iter_log_files_post_cutoff(self, logs_dir: Path) -> Iterator[Path]:
         """
@@ -773,26 +763,10 @@ class Aggregator:
         with self._timed("_load_events"):
             raw_events = self._load_events()
 
-        # Pre-compute project task_ids from already-loaded messages so
-        # _load_decisions/_load_artifacts can skip Marcus's per-call
-        # conversation re-glob (`_get_task_ids_from_conversations`).
-        project_task_ids: Optional[Set[str]] = None
-        if project_id:
-            ids: Set[str] = set()
-            for msg in raw_messages:
-                meta = msg.get("metadata") or {}
-                if meta.get("project_id") == project_id and meta.get("task_id"):
-                    ids.add(str(meta["task_id"]))
-            project_task_ids = ids
-
         with self._timed("_load_decisions"):
-            raw_decisions = self._load_decisions(
-                project_id, project_task_ids=project_task_ids
-            )
+            raw_decisions = self._load_decisions(project_id)
         with self._timed("_load_artifacts"):
-            raw_artifacts = self._load_artifacts(
-                project_id, project_task_ids=project_task_ids
-            )
+            raw_artifacts = self._load_artifacts(project_id)
         logger.info(
             f"[timing] load_phase_total: "
             f"{(time.perf_counter() - snapshot_t0) * 1000:.1f}ms"
@@ -2080,11 +2054,8 @@ class Aggregator:
         # Collect post-cutoff candidate files (cheap filename filter, no stat)
         candidate_files: List[Path] = []
         for root in self.marcus_roots:
-            logs_dir = root / "logs" / "conversations"
-            if not logs_dir.exists():
-                logger.warning(f"Conversation logs dir not found: {logs_dir}")
-                continue
-            candidate_files.extend(self._iter_log_files_post_cutoff(logs_dir))
+            for logs_dir in self._log_dirs(root, "conversations"):
+                candidate_files.extend(self._iter_log_files_post_cutoff(logs_dir))
 
         # Cache check: stat surviving files only (e.g. ~1.7k vs 50k total)
         signature = self._dir_signature(candidate_files)
@@ -2139,11 +2110,8 @@ class Aggregator:
         """
         candidate_files: List[Path] = []
         for root in self.marcus_roots:
-            events_dir = root / "logs" / "agent_events"
-            if not events_dir.exists():
-                logger.warning(f"Agent events dir not found: {events_dir}")
-                continue
-            candidate_files.extend(self._iter_log_files_post_cutoff(events_dir))
+            for events_dir in self._log_dirs(root, "agent_events"):
+                candidate_files.extend(self._iter_log_files_post_cutoff(events_dir))
 
         signature = self._dir_signature(candidate_files)
         if self._events_cache is not None and self._events_cache_signature == signature:
@@ -2180,284 +2148,151 @@ class Aggregator:
         )
         return events
 
-    def _load_decisions(
-        self,
-        project_id: Optional[str] = None,
-        project_task_ids: Optional[Set[str]] = None,
-    ) -> List[Dict[str, Any]]:
+    def _load_decisions(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
-        Load decisions from Marcus persistence layer.
+        Load decisions from each root's project history files.
 
-        Uses ProjectHistoryPersistence to access decisions from SQLite.
-        Falls back to JSON files if unavailable.
+        Reads ``data/project_history/<project_id>/decisions.json``, which section
+        8 of Marcus's kernel contract names; the kernel writes every one of
+        its decisions there. Cato used to import Marcus's own
+        ``ProjectHistoryPersistence`` for this and replace one of its methods
+        at run time; it reads no Marcus code now (Marcus issue #1024).
 
         Parameters
         ----------
         project_id : Optional[str]
             Specific project to load decisions for (None = all projects)
-        project_task_ids : Optional[Set[str]]
-            Pre-computed task_ids for this project. When provided, skips
-            Marcus's ``_get_task_ids_from_conversations`` re-glob (which has
-            no cutoff filter and re-reads every conversation file).
 
         Returns
         -------
         List[Dict[str, Any]]
             List of decision dictionaries
         """
-        # Resolve which root(s) actually own the data being asked for. A
-        # project living in a non-primary root must be read from that root,
-        # not from self.marcus_root (cato#50).
+        # A project living in a non-primary root is read from that root
+        # (cato#50).
         if project_id:
             roots = [self._project_root.get(project_id, self.marcus_root)]
         else:
             roots = self.marcus_roots
-
-        decisions: List[Dict[str, Any]] = []
+        found: List[Dict[str, Any]] = []
         for root in roots:
-            decisions.extend(
-                self._load_decisions_for_root(root, project_id, project_task_ids)
-            )
-
-        logger.info(f"Loaded {len(decisions)} decisions")
-        return decisions
+            found.extend(self._load_decisions_for_root(root, project_id))
+        logger.info(f"Loaded {len(found)} decisions")
+        return found
 
     def _load_decisions_for_root(
-        self,
-        root: Path,
-        project_id: Optional[str],
-        project_task_ids: Optional[Set[str]],
+        self, root: Path, project_id: Optional[str]
     ) -> List[Dict[str, Any]]:
         """
-        Load decisions for a single root, falling back to JSON for that root only.
-
-        Each root's JSON fallback must be evaluated independently (cato#50
-        follow-up): testing whether the *combined* result across every root
-        is empty before falling back means a root whose persistence
-        genuinely has nothing loses its JSON-only decisions the moment any
-        other root succeeds via persistence.
+        Load decisions for a single root from its ``decisions.json`` files.
 
         Parameters
         ----------
         root : Path
             The Marcus root to load from.
         project_id : Optional[str]
-            Specific project to load decisions for (None = all projects
-            whose history lives under this root).
-        project_task_ids : Optional[Set[str]]
-            Pre-computed task_ids for ``project_id``; see ``_load_decisions``.
+            Specific project to load decisions for (None = every project whose
+            history lives under this root).
 
         Returns
         -------
         List[Dict[str, Any]]
-            Decisions found for this root, from persistence or its JSON fallback.
+            The decisions found under this root.
         """
-        decisions: List[Dict[str, Any]] = []
-
-        try:
-            import asyncio
-
-            persistence = self._get_marcus_persistence(root)
-            if persistence is None:
-                raise ImportError("Marcus persistence unavailable")
-
-            def _load_for(pid: str) -> List[Dict[str, Any]]:
-                if project_task_ids is not None and pid == project_id:
-                    with self._override_task_ids(persistence, pid, project_task_ids):
-                        objs = asyncio.run(persistence.load_decisions(pid))
-                else:
-                    objs = asyncio.run(persistence.load_decisions(pid))
-                return [d.to_dict() for d in objs]
-
-            if project_id:
-                decisions.extend(_load_for(project_id))
-            else:
-                project_history_dir = root / "data" / "project_history"
-                if project_history_dir.exists():
-                    for project_dir in project_history_dir.iterdir():
-                        if project_dir.is_dir():
-                            try:
-                                decisions.extend(_load_for(project_dir.name))
-                            except Exception as e:
-                                logger.debug(
-                                    "Could not load decisions for "
-                                    f"{project_dir.name}: {e}"
-                                )
-
-        except (ImportError, RuntimeError, Exception) as e:
-            logger.debug(f"Marcus persistence not available or failed for {root}: {e}")
-
-        if decisions:
-            return decisions
-
-        logger.debug(f"No decisions from persistence for {root}, trying JSON fallback")
+        history_dir = root / "data" / "project_history"
         if project_id:
-            json_path = (
-                root / "data" / "project_history" / project_id / "decisions.json"
-            )
-            if json_path.exists():
-                try:
-                    with open(json_path, "r") as f:
-                        data = json.load(f)
-                        decisions.extend(data.get("decisions", []))
-                except Exception as json_error:
-                    logger.warning(f"JSON fallback failed for decisions: {json_error}")
+            files = [history_dir / project_id / "decisions.json"]
+        elif history_dir.exists():
+            files = [
+                d / "decisions.json"
+                for d in sorted(history_dir.iterdir())
+                if d.is_dir()
+            ]
         else:
-            project_history_dir = root / "data" / "project_history"
-            if project_history_dir.exists():
-                for project_dir in project_history_dir.iterdir():
-                    if project_dir.is_dir():
-                        json_path = project_dir / "decisions.json"
-                        if json_path.exists():
-                            try:
-                                with open(json_path, "r") as f:
-                                    data = json.load(f)
-                                    decisions.extend(data.get("decisions", []))
-                            except Exception as json_error:
-                                logger.debug(
-                                    f"Could not load decisions from "
-                                    f"{json_path}: {json_error}"
-                                )
+            files = []
+        found: List[Dict[str, Any]] = []
+        for json_path in files:
+            if not json_path.exists():
+                continue
+            try:
+                with open(json_path, "r") as f:
+                    found.extend(json.load(f).get("decisions", []))
+            except Exception as error:
+                logger.warning(f"Could not load decisions from {json_path}: {error}")
+        return found
 
-        return decisions
-
-    def _load_artifacts(
-        self,
-        project_id: Optional[str] = None,
-        project_task_ids: Optional[Set[str]] = None,
-    ) -> List[Dict[str, Any]]:
+    def _load_artifacts(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
-        Load artifacts from Marcus persistence layer.
+        Load artifacts from each root's project history files.
 
-        Uses ProjectHistoryPersistence to access artifacts from SQLite.
-        Falls back to JSON files if unavailable.
+        Reads ``data/project_history/<project_id>/artifacts.json``, which section
+        8 of Marcus's kernel contract names; the kernel writes every one of
+        its artifacts there. Cato used to import Marcus's own
+        ``ProjectHistoryPersistence`` for this and replace one of its methods
+        at run time; it reads no Marcus code now (Marcus issue #1024).
 
         Parameters
         ----------
         project_id : Optional[str]
             Specific project to load artifacts for (None = all projects)
-        project_task_ids : Optional[Set[str]]
-            Pre-computed task_ids for this project. Skips Marcus's
-            conversation re-glob when supplied.
 
         Returns
         -------
         List[Dict[str, Any]]
-            List of artifact metadata dictionaries
+            List of artifact dictionaries
         """
-        # Resolve which root(s) actually own the data being asked for (cato#50).
+        # A project living in a non-primary root is read from that root
+        # (cato#50).
         if project_id:
             roots = [self._project_root.get(project_id, self.marcus_root)]
         else:
             roots = self.marcus_roots
-
-        artifacts: List[Dict[str, Any]] = []
+        found: List[Dict[str, Any]] = []
         for root in roots:
-            artifacts.extend(
-                self._load_artifacts_for_root(root, project_id, project_task_ids)
-            )
-
-        logger.info(f"Loaded {len(artifacts)} artifacts")
-        return artifacts
+            found.extend(self._load_artifacts_for_root(root, project_id))
+        logger.info(f"Loaded {len(found)} artifacts")
+        return found
 
     def _load_artifacts_for_root(
-        self,
-        root: Path,
-        project_id: Optional[str],
-        project_task_ids: Optional[Set[str]],
+        self, root: Path, project_id: Optional[str]
     ) -> List[Dict[str, Any]]:
         """
-        Load artifacts for a single root, falling back to JSON for that root only.
-
-        Each root's JSON fallback must be evaluated independently (cato#50
-        follow-up): testing whether the *combined* result across every root
-        is empty before falling back means a root whose persistence
-        genuinely has nothing loses its JSON-only artifacts the moment any
-        other root succeeds via persistence.
+        Load artifacts for a single root from its ``artifacts.json`` files.
 
         Parameters
         ----------
         root : Path
             The Marcus root to load from.
         project_id : Optional[str]
-            Specific project to load artifacts for (None = all projects
-            whose history lives under this root).
-        project_task_ids : Optional[Set[str]]
-            Pre-computed task_ids for ``project_id``; see ``_load_artifacts``.
+            Specific project to load artifacts for (None = every project whose
+            history lives under this root).
 
         Returns
         -------
         List[Dict[str, Any]]
-            Artifacts found for this root, from persistence or its JSON fallback.
+            The artifacts found under this root.
         """
-        artifacts: List[Dict[str, Any]] = []
-
-        try:
-            import asyncio
-
-            persistence = self._get_marcus_persistence(root)
-            if persistence is None:
-                raise ImportError("Marcus persistence unavailable")
-
-            def _load_for(pid: str) -> List[Dict[str, Any]]:
-                if project_task_ids is not None and pid == project_id:
-                    with self._override_task_ids(persistence, pid, project_task_ids):
-                        objs = asyncio.run(persistence.load_artifacts(pid))
-                else:
-                    objs = asyncio.run(persistence.load_artifacts(pid))
-                return [a.to_dict() for a in objs]
-
-            if project_id:
-                artifacts.extend(_load_for(project_id))
-            else:
-                project_history_dir = root / "data" / "project_history"
-                if project_history_dir.exists():
-                    for project_dir in project_history_dir.iterdir():
-                        if project_dir.is_dir():
-                            try:
-                                artifacts.extend(_load_for(project_dir.name))
-                            except Exception as e:
-                                logger.debug(
-                                    "Could not load artifacts for "
-                                    f"{project_dir.name}: {e}"
-                                )
-
-        except (ImportError, RuntimeError, Exception) as e:
-            logger.debug(f"Marcus persistence not available or failed for {root}: {e}")
-
-        if artifacts:
-            return artifacts
-
-        logger.debug(f"No artifacts from persistence for {root}, trying JSON fallback")
+        history_dir = root / "data" / "project_history"
         if project_id:
-            json_path = (
-                root / "data" / "project_history" / project_id / "artifacts.json"
-            )
-            if json_path.exists():
-                try:
-                    with open(json_path, "r") as f:
-                        data = json.load(f)
-                        artifacts.extend(data.get("artifacts", []))
-                except Exception as json_error:
-                    logger.warning(f"JSON fallback failed for artifacts: {json_error}")
+            files = [history_dir / project_id / "artifacts.json"]
+        elif history_dir.exists():
+            files = [
+                d / "artifacts.json"
+                for d in sorted(history_dir.iterdir())
+                if d.is_dir()
+            ]
         else:
-            project_history_dir = root / "data" / "project_history"
-            if project_history_dir.exists():
-                for project_dir in project_history_dir.iterdir():
-                    if project_dir.is_dir():
-                        json_path = project_dir / "artifacts.json"
-                        if json_path.exists():
-                            try:
-                                with open(json_path, "r") as f:
-                                    data = json.load(f)
-                                    artifacts.extend(data.get("artifacts", []))
-                            except Exception as json_error:
-                                logger.debug(
-                                    f"Could not load artifacts from "
-                                    f"{json_path}: {json_error}"
-                                )
-
-        return artifacts
+            files = []
+        found: List[Dict[str, Any]] = []
+        for json_path in files:
+            if not json_path.exists():
+                continue
+            try:
+                with open(json_path, "r") as f:
+                    found.extend(json.load(f).get("artifacts", []))
+            except Exception as error:
+                logger.warning(f"Could not load artifacts from {json_path}: {error}")
+        return found
 
     def _parse_ai_suggestions(self, content: str) -> Optional[Dict[str, Any]]:
         """Extract the AI suggestions dict from a blocker comment string."""
