@@ -207,8 +207,6 @@ No coupling, no callbacks, no shared process.
 | `GET /api/export` | Export snapshot as CSV/ZIP |
 | `GET /api/tasks/{id}/conversation` | Task conversation history |
 | `GET /api/artifacts/{id}/content` | Artifact content |
-| `GET /api/historical/projects` | Completed project history |
-| `GET /api/historical/projects/{id}/analysis` | Post-project analysis |
 
 Full interactive docs: **http://localhost:4301/docs**
 

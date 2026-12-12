@@ -520,3 +520,44 @@ def test_launcher_guard_still_fails_without_terminal_when_unconfigured(
     result = _run_guard(sandbox, monkeypatch)
     assert result.returncode != 0
     assert "MARCUS_ROOT" in result.stdout + result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Auto-detected live root (what backend/api.py uses when nothing is configured)
+# ---------------------------------------------------------------------------
+
+
+def test_autodetected_live_root_accepts_a_checkout_that_never_ran(
+    isolated_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Marcus checkout with ``src/`` but no ``data/`` yet is still found.
+
+    Cato then starts and shows an empty dashboard until the first run
+    writes data, instead of refusing to start.
+    """
+    monkeypatch.delenv("MARCUS_ROOT", raising=False)
+    fresh = isolated_config.parent / "marcus"
+    (fresh / "src").mkdir(parents=True)
+
+    assert marcus_paths.autodetected_live_root() == fresh
+
+
+def test_autodetected_live_root_prefers_the_root_that_holds_data(
+    isolated_config: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Of two candidates, the one that already has ``data/`` is the one read."""
+    monkeypatch.delenv("MARCUS_ROOT", raising=False)
+    (isolated_config.parent / "marcus" / "src").mkdir(parents=True)
+    with_data = tmp_path / "dev" / "marcus"
+    (with_data / "data").mkdir(parents=True)
+
+    assert marcus_paths.autodetected_live_root() == with_data
+
+
+def test_autodetected_live_root_is_none_when_nothing_is_found(
+    isolated_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no env var, no config and no checkout nearby, there is no root."""
+    monkeypatch.delenv("MARCUS_ROOT", raising=False)
+
+    assert marcus_paths.autodetected_live_root() is None

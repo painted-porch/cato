@@ -250,3 +250,20 @@ def discover_marcus_root(marker: str = "src") -> Optional[Path]:
         if (candidate / marker).exists():
             return candidate
     return None
+
+
+def autodetected_live_root() -> Optional[Path]:
+    """Return the Marcus root live mode falls back to when none is configured.
+
+    A root that already holds a ``data/`` directory is preferred, because
+    that directory is what the dashboard reads. A checkout that has never
+    run has no ``data/`` yet, so a root holding ``src/`` is accepted next:
+    Cato then starts and shows an empty dashboard until the first run
+    writes data, instead of refusing to start.
+
+    Returns
+    -------
+    Optional[Path]
+        The root to read, or None when no Marcus checkout is found.
+    """
+    return discover_marcus_root("data") or discover_marcus_root("src")

@@ -38,6 +38,14 @@ minimum compatible Marcus version.
   an empty dashboard. A no-arg `Aggregator()` and backend startup raise a
   clear error directing the user to set `MARCUS_ROOT` or run `./cato`.
 
+### Removed
+- **The six `/api/historical/*` endpoints and the Marcus code they imported.**
+  They served a post-project analysis built on Marcus's `src/analysis/post_project_analyzer.py`, which left Marcus on 2025-12-14.
+  Since then the import failed at every start, the backend logged an error with a traceback, every one of the six endpoints answered 503, and the dashboard never called them.
+  `backend/api.py` now imports no Marcus module at all; it had imported `src.analysis.aggregator`, `src.analysis.post_project_analyzer`, `src.analysis.query_api` and `src.core.project_registry`.
+  `tests/test_backend_api_door.py` fails if one is imported again or a historical route comes back.
+  The cost routes in `backend/cost_routes.py` still import Marcus's cost modules; that is a separate change.
+
 ## [0.3.4] - 2026-05-17
 
 Bugfix release.
