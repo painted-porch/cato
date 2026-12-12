@@ -42,6 +42,12 @@ minimum compatible Marcus version.
   One step hands a parent's dependencies to its first subtask, the one with no dependencies; after it had run once that subtask had dependencies, so the next snapshot picked another subtask and added the edges again.
   On a real 56-task project the graph had 95 dependency edges on the first snapshot, 107 on the second and 117 from the third on, so a dashboard that had been open for a while drew arrows, bottleneck rings and redundant-dependency marks that a freshly started one did not.
   The pipeline now works on copies of the project's subtasks (`cato_src/core/aggregator.py`), and `tests/test_snapshot_repeatable.py` holds it to one rule: the answer does not depend on what was asked before.
+- **`./cato start` and `./cato status` now report the dashboard's real address.**
+  The dev server was moved to port 5847 with "take the next free port if busy" in #43, but `config.json`, the launcher and the docs still said 5173.
+  `./cato start` printed an address nothing listened on, and `./cato status` said the frontend was stopped while it was running.
+  The launcher also asked "is anything listening on the configured port?" to decide whether its frontend was up, so another program on that port counted as Cato's dashboard.
+  The port is now written once, in `config.json` (`frontend.port`, 5847), and `dashboard/vite.config.ts` reads it from there.
+  The launcher finds this checkout's own dev server by its path, asks the operating system which port it listens on, and prints that.
 
 ### Removed
 - **The six `/api/historical/*` endpoints and the Marcus code they imported.**

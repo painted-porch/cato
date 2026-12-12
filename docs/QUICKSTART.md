@@ -13,7 +13,7 @@
 
 ## URLs
 
-- **Dashboard**: http://localhost:5173
+- **Dashboard**: http://localhost:5847 (or the address `./cato start` prints, if that port was busy)
 - **Backend API**: http://localhost:4301
 - **API Docs**: http://localhost:4301/docs
 
@@ -23,7 +23,7 @@ Edit `config.json` to change ports:
 ```json
 {
   "backend": { "port": 4301 },
-  "frontend": { "port": 5173 }
+  "frontend": { "port": 5847 }
 }
 ```
 

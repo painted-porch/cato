@@ -57,7 +57,7 @@ If you're actively developing Marcus or want Cato to track Marcus changes:
        "port": 4301
      },
      "frontend": {
-       "port": 5173
+       "port": 5847
      },
      "marcus_data_path": "/path/to/marcus/data"
    }
@@ -117,7 +117,7 @@ After installation, verify everything works:
    Should return: `{"status":"healthy"}`
 
 2. **Check frontend**:
-   Open http://localhost:5173 in your browser
+   Open http://localhost:5847 in your browser, or the address `./cato start` printed
 
 3. **Check Cato CLI**:
    ```bash
@@ -142,7 +142,7 @@ If you see `ModuleNotFoundError: No module named 'src'`:
 
 ### Port conflicts
 
-If ports 4301 or 5173 are in use:
+If ports 4301 or 5847 are in use:
 
 1. Edit `config.json` to change ports
 2. Restart: `./cato restart`

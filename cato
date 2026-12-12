@@ -24,7 +24,7 @@ fi
 
 BACKEND_PORT=$(python3 -c "import json; print(json.load(open('config.json'))['backend']['port'])" 2>/dev/null || echo "4301")
 BACKEND_HOST=$(python3 -c "import json; print(json.load(open('config.json'))['backend']['host'])" 2>/dev/null || echo "localhost")
-FRONTEND_PORT=$(python3 -c "import json; print(json.load(open('config.json'))['frontend']['port'])" 2>/dev/null || echo "5173")
+FRONTEND_PORT=$(python3 -c "import json; print(json.load(open('config.json'))['frontend']['port'])" 2>/dev/null || echo "5847")
 
 # Ensure Cato knows where the Marcus installation lives.
 # Prompts once on first run; the answer is saved to config.local.json
@@ -159,6 +159,27 @@ start_backend() {
     return 1
 }
 
+# The dashboard's dev server (Vite) is asked for FRONTEND_PORT but takes the
+# next free port when that one is busy, so the configured port is a request,
+# not a fact. These two helpers read the fact from the operating system.
+
+# Print the PID of THIS checkout's dev server, or nothing. It is found by the
+# path of its own node_modules in its command line, so another project's Vite,
+# or another program on the same port, is never taken for it.
+frontend_pid() {
+    # The path travels in the environment, not in awk's arguments: an argument
+    # would put the path in awk's own command line, and awk would find itself.
+    ps -axo pid=,command= \
+        | CATO_VITE_PATH="${SCRIPT_DIR}/dashboard/node_modules/.bin/vite" \
+            awk 'index($0, ENVIRON["CATO_VITE_PATH"]) { print $1; exit }'
+}
+
+# Print the TCP port a process listens on, or nothing if it listens on none.
+listening_port_of() {
+    lsof -nP -a -p "$1" -iTCP -sTCP:LISTEN 2>/dev/null \
+        | awk 'NR > 1 { n = split($9, part, ":"); print part[n]; exit }'
+}
+
 start_frontend() {
     # Update .env first
     ENV_FILE="dashboard/.env"
@@ -171,19 +192,47 @@ VITE_API_URL=http://${BACKEND_HOST}:${BACKEND_PORT}
 VITE_DATA_MODE=live
 EOF
 
-    if lsof -Pi :${FRONTEND_PORT} -sTCP:LISTEN -t >/dev/null 2>&1; then
-        echo -e "${YELLOW}Frontend already running on port ${FRONTEND_PORT}${NC}"
+    local pid port
+    pid=$(frontend_pid)
+    if [ -n "$pid" ]; then
+        FRONTEND_ACTUAL_PORT=$(listening_port_of "$pid")
+        echo -e "${YELLOW}Frontend already running (PID: ${pid})${NC}"
+        echo -e "          ${BLUE}http://localhost:${FRONTEND_ACTUAL_PORT:-?}${NC}"
         return 0
     fi
 
-    echo -e "${BLUE}Starting frontend on port ${FRONTEND_PORT}...${NC}"
+    echo -e "${BLUE}Starting frontend, asking for port ${FRONTEND_PORT}...${NC}"
     cd "$SCRIPT_DIR/dashboard"
     # npm spawns node→vite; we identify them later by the cato/dashboard
     # path baked into vite's argv (unique to this project).
     npm run dev > /tmp/cato-frontend.log 2>&1 &
-    FRONTEND_PID=$!
-    echo -e "${GREEN}Frontend started (PID: ${FRONTEND_PID})${NC}"
-    sleep 2
+    cd "$SCRIPT_DIR"
+
+    # Wait until the dev server is listening, then report the port it took.
+    echo -n "  Waiting for frontend"
+    for i in {1..30}; do
+        pid=$(frontend_pid)
+        port=""
+        if [ -n "$pid" ]; then
+            port=$(listening_port_of "$pid")
+        fi
+        if [ -n "$port" ]; then
+            FRONTEND_ACTUAL_PORT=$port
+            echo -e " ${GREEN}✓${NC}"
+            echo -e "${GREEN}Frontend started (PID: ${pid})${NC}"
+            if [ "$port" != "$FRONTEND_PORT" ]; then
+                echo -e "${YELLOW}  Port ${FRONTEND_PORT} was busy, so the dev server took ${port}${NC}"
+            fi
+            echo -e "          ${BLUE}http://localhost:${port}${NC}"
+            return 0
+        fi
+        echo -n "."
+        sleep 1
+    done
+
+    echo -e " ${RED}✗${NC}"
+    echo -e "${RED}Frontend failed to start. Check logs: tail -f /tmp/cato-frontend.log${NC}"
+    return 1
 }
 
 stop_services() {
@@ -220,10 +269,11 @@ show_status() {
     fi
 
     # Frontend status
-    if lsof -Pi :${FRONTEND_PORT} -sTCP:LISTEN -t >/dev/null 2>&1; then
-        FRONTEND_PID=$(lsof -Pi :${FRONTEND_PORT} -sTCP:LISTEN -t)
-        echo -e "Frontend: ${GREEN}Running${NC} (PID: ${FRONTEND_PID}, Port: ${FRONTEND_PORT})"
-        echo -e "          ${BLUE}http://localhost:${FRONTEND_PORT}${NC}"
+    FRONTEND_PID=$(frontend_pid)
+    if [ -n "$FRONTEND_PID" ]; then
+        FRONTEND_ACTUAL_PORT=$(listening_port_of "$FRONTEND_PID")
+        echo -e "Frontend: ${GREEN}Running${NC} (PID: ${FRONTEND_PID}, Port: ${FRONTEND_ACTUAL_PORT:-starting})"
+        echo -e "          ${BLUE}http://localhost:${FRONTEND_ACTUAL_PORT:-?}${NC}"
     else
         echo -e "Frontend: ${RED}Stopped${NC}"
     fi
@@ -292,7 +342,7 @@ case "$1" in
         echo -e "${GREEN}========================================${NC}"
         echo ""
         echo -e "Backend:  http://${BACKEND_HOST}:${BACKEND_PORT}"
-        echo -e "Frontend: http://localhost:${FRONTEND_PORT}"
+        echo -e "Frontend: http://localhost:${FRONTEND_ACTUAL_PORT:-$FRONTEND_PORT}"
         echo ""
         echo "Run 'cato status' to check service status"
         echo "Run 'cato logs' to view logs"

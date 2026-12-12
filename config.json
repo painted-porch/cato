@@ -4,7 +4,7 @@
     "port": 4301
   },
   "frontend": {
-    "port": 5173
+    "port": 5847
   },
   "marcus_data_path": null,
   "_comment_marcus_data_path": "Machine-specific Marcus data dir. Leave null — `./cato start` prompts for it on first run and writes the answer to config.local.json (gitignored). You may also set the MARCUS_ROOT env var.",
