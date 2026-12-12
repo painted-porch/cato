@@ -120,7 +120,7 @@ Edit `config.json` to point to your Marcus data directory:
     "port": 4301
   },
   "frontend": {
-    "port": 5173
+    "port": 5847
   },
   "marcus_data_path": "/path/to/marcus/data"
 }
@@ -135,7 +135,8 @@ Cato auto-detects Marcus in sibling directories (`../marcus`) and
 ./cato start
 ```
 
-Open **http://localhost:5173**.
+Open **http://localhost:5847**.
+If that port is busy the dashboard takes the next free one; `./cato start` and `./cato status` print the address it actually got.
 
 ---
 
@@ -173,7 +174,7 @@ Open **http://localhost:5173**.
          |  REST API
          |
 +--------v----------+
-|  Cato Dashboard    |  React + D3.js + Zustand (port 5173)
+|  Cato Dashboard    |  React + D3.js + Zustand (port 5847)
 |  5 visualization   |  Real-time rendering with
 |  modes             |  timeline playback
 +-------------------+
