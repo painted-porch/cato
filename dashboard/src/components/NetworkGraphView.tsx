@@ -1,10 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
+import { useShallow } from 'zustand/react/shallow';
 import { useVisualizationStore } from '../store/visualizationStore';
 import { Task } from '../services/dataService';
 import { getTaskStateAtTime } from '../utils/timelineUtils';
 import ViewModeToggle from './ViewModeToggle';
+import {
+  CANVAS_PADDING,
+  LABEL_LINE_HEIGHT,
+  LABEL_OFFSET,
+  fitTransform,
+  labelWidthLimit,
+  layoutGraph,
+  wrapLabel,
+  type Transform,
+  type WrappedLabel,
+} from './networkGraph.layout';
 import './NetworkGraphView.css';
+
+const LEGEND_STORAGE_KEY = 'cato.networkGraph.legendOpen';
+
+/** Read whether the legend panel was left open; open unless the user closed it. */
+const readLegendOpen = (): boolean => {
+  try {
+    return window.localStorage.getItem(LEGEND_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+};
 
 type TaskStatus = 'todo' | 'in_progress' | 'done' | 'blocked';
 
@@ -29,8 +52,17 @@ const NetworkGraphView = () => {
   const svgRef = useRef<SVGSVGElement>(null);
   const simulationRef = useRef<d3.Simulation<GraphNode, GraphLink> | null>(null);
   const nodesRef = useRef<GraphNode[]>([]);
+  // The zoom behaviour and the "whole graph in view" transform of the current
+  // layout, kept so the toolbar's zoom buttons can drive the same zoom the
+  // mouse wheel does.
+  const zoomRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
+  const fitRef = useRef<Transform | null>(null);
+  const [zoomPercent, setZoomPercent] = useState(100);
 
-  const tasks = useVisualizationStore((state) => state.getDagTasks());
+  // getDagTasks() builds a new array on every call. useShallow hands back the
+  // previous array while it holds the same task objects, so the graph below is
+  // rebuilt when the tasks change and not on every render of this component.
+  const tasks = useVisualizationStore(useShallow((state) => state.getDagTasks()));
   const currentTime = useVisualizationStore((state) => state.currentTime);
   const selectTask = useVisualizationStore((state) => state.selectTask);
   const selectedTaskId = useVisualizationStore((state) => state.selectedTaskId);
@@ -39,6 +71,37 @@ const NetworkGraphView = () => {
   const setLifecycleTask = useVisualizationStore((state) => state.setLifecycleTask);
   // Which design-origin pill the user is hovering — highlights linked impl nodes
   const [hoveredGhostId, setHoveredGhostId] = useState<string | null>(null);
+
+  // The legend is a side panel beside the canvas, never on top of it, so no
+  // node can sit underneath it. Closing it gives its width back to the graph.
+  const [legendOpen, setLegendOpen] = useState<boolean>(readLegendOpen);
+  const toggleLegend = () => {
+    setLegendOpen((open) => {
+      try {
+        window.localStorage.setItem(LEGEND_STORAGE_KEY, String(!open));
+      } catch {
+        // Storage can be unavailable (private window); the panel still toggles.
+      }
+      return !open;
+    });
+  };
+
+  // The canvas size, tracked so the graph is laid out again when the window
+  // is resized or the legend panel opens or closes.
+  const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const svgElement = svgRef.current;
+    if (!svgElement) return;
+    const observer = new ResizeObserver(() => {
+      const width = Math.round(svgElement.clientWidth);
+      const height = Math.round(svgElement.clientHeight);
+      setCanvasSize((size) =>
+        size.width === width && size.height === height ? size : { width, height }
+      );
+    });
+    observer.observe(svgElement);
+    return () => observer.disconnect();
+  }, []);
 
   // Design tasks rendered as HTML pills above the DAG (option 1 header strip).
   // Sorted so pill order is stable across renders.
@@ -77,10 +140,9 @@ const NetworkGraphView = () => {
 
     const width = svgRef.current.clientWidth;
     const height = svgRef.current.clientHeight;
+    if (width === 0 || height === 0) return;
 
-    const svg = d3.select(svgRef.current)
-      .attr('width', width)
-      .attr('height', height);
+    const svg = d3.select(svgRef.current);
 
     // Create container for zoom
     const g = svg.append('g');
@@ -90,7 +152,12 @@ const NetworkGraphView = () => {
     if (!snapshot || !snapshot.start_time) return;
 
     const startTime = new Date(snapshot.start_time).getTime();
-    const currentAbsTime = startTime + currentTime;
+    // Time and selection are read once here, from the store, to draw the
+    // graph's first frame. The effect below keeps them current; this one
+    // must not rebuild the whole graph on every tick of the timeline.
+    const { currentTime: timeAtBuild, selectedTaskId: selectedAtBuild } =
+      useVisualizationStore.getState();
+    const currentAbsTime = startTime + timeAtBuild;
 
     // Ghost (structural) nodes are filtered from display — their lineage is preserved via rawDepMap
     const visibleTasks = tasks.filter(task => task.display_role !== 'structural');
@@ -258,50 +325,43 @@ const NetworkGraphView = () => {
     });
 
     const primaryGhostIds = Array.from(new Set(nodePrimaryGhost.values()));
-    const numGroups = primaryGhostIds.length;
 
-    const padding = 50;
-    const verticalSpacing = (height - 100) / (maxDepth + 1);
+    // Wrap each label to a width the graph can afford, then place the nodes
+    // so that no label or circle overlaps another (see networkGraph.layout).
+    const labelFont = `500 11px ${getComputedStyle(svgRef.current).fontFamily}`;
+    const measureContext = document.createElement('canvas').getContext('2d');
+    if (measureContext) measureContext.font = labelFont;
+    const measure = (text: string): number =>
+      measureContext ? Math.ceil(measureContext.measureText(text).width) : text.length * 6;
 
-    // Group all visible nodes by depth
-    const byDepth = new Map<number, GraphNode[]>();
+    const layerCounts = new Map<number, number>();
     visibleNodes.forEach(n => {
       const d = depthMap.get(n.id)!;
-      if (!byDepth.has(d)) byDepth.set(d, []);
-      byDepth.get(d)!.push(n);
+      layerCounts.set(d, (layerCounts.get(d) || 0) + 1);
     });
+    const densestLayer = Math.max(1, ...Array.from(layerCounts.values()));
+    const labelLimit = labelWidthLimit(width - CANVAS_PADDING * 2, densestLayer);
 
-    byDepth.forEach((layerNodes, depth) => {
-      const grouped = layerNodes.filter(n => nodePrimaryGhost.has(n.id));
-      const ungrouped = layerNodes.filter(n => !nodePrimaryGhost.has(n.id));
+    const labels = new Map<string, WrappedLabel>();
+    visibleNodes.forEach(n => labels.set(n.id, wrapLabel(n.task.name, labelLimit, measure)));
 
-      // Ungrouped nodes (roots, shared parents, convergence): center across full width
-      if (ungrouped.length > 0) {
-        const hSpacing = (width - padding * 2) / (ungrouped.length + 1);
-        ungrouped.forEach((node, i) => {
-          node.x = padding + hSpacing * (i + 1);
-          node.y = padding + depth * verticalSpacing;
-          node.fx = node.x;
-          node.fy = node.y;
-        });
-      }
-
-      // Grouped nodes: each ghost stream gets its own column slice
-      if (grouped.length > 0 && numGroups > 0) {
-        const groupWidth = (width - padding * 2) / numGroups;
-        primaryGhostIds.forEach((ghostId, gIdx) => {
-          const groupNodes = grouped.filter(n => nodePrimaryGhost.get(n.id) === ghostId);
-          if (groupNodes.length === 0) return;
-          const colLeft = padding + gIdx * groupWidth;
-          const hSpacing = groupWidth / (groupNodes.length + 1);
-          groupNodes.forEach((node, i) => {
-            node.x = colLeft + hSpacing * (i + 1);
-            node.y = padding + depth * verticalSpacing;
-            node.fx = node.x;
-            node.fy = node.y;
-          });
-        });
-      }
+    const { positions, bounds } = layoutGraph(
+      visibleNodes.map(n => ({
+        id: n.id,
+        depth: depthMap.get(n.id)!,
+        group: nodePrimaryGhost.get(n.id) ?? null,
+        labelWidth: labels.get(n.id)!.width,
+        labelLines: labels.get(n.id)!.lines.length,
+      })),
+      primaryGhostIds,
+      { width, height },
+    );
+    visibleNodes.forEach(node => {
+      const position = positions.get(node.id)!;
+      node.x = position.x;
+      node.y = position.y;
+      node.fx = position.x;
+      node.fy = position.y;
     });
 
     // Design-origin markers are rendered as HTML pills above the SVG (see JSX below).
@@ -390,6 +450,9 @@ const NetworkGraphView = () => {
       .attr('cursor', 'pointer')
       .attr('class', d => `dag-node node-${d.id}`);
 
+    // The label may be shortened; the full name is always one hover away.
+    node.append('title').text(d => d.task.name);
+
     // Sibling-group glow ring — shown only on hover, hidden at rest
     node.append('circle')
       .attr('class', 'sibling-ring')
@@ -418,12 +481,12 @@ const NetworkGraphView = () => {
       .attr('fill', d => d.isGhost ? 'transparent' : statusColor(d.status, d.isActive))
       .attr('stroke', d => {
         if (d.isGhost) return '#64748b';
-        if (d.id === selectedTaskId) return '#f59e0b';
+        if (d.id === selectedAtBuild) return '#f59e0b';
         if (d.isZombie) return '#ef4444';
         if (d.isBottleneck) return '#f97316';
         return '#1e293b';
       })
-      .attr('stroke-width', d => (d.isGhost || d.id === selectedTaskId) ? 2 : (d.isZombie || d.isBottleneck) ? 3 : 2)
+      .attr('stroke-width', d => (d.isGhost || d.id === selectedAtBuild) ? 2 : (d.isZombie || d.isBottleneck) ? 3 : 2)
       .attr('stroke-dasharray', d => d.isGhost ? '4,3' : 'none')
       .attr('opacity', d => d.isGhost ? 0.6 : 1)
       .on('click', (_, d) => {
@@ -489,15 +552,18 @@ const NetworkGraphView = () => {
 
     node.append('text')
       .attr('class', 'node-label')
-      .text(d => d.task.name.length > 20 ? d.task.name.substring(0, 20) + '...' : d.task.name)
-      .attr('x', 0)
-      .attr('y', 35)
       .attr('text-anchor', 'middle')
       .attr('fill', d => d.isGhost ? '#64748b' : '#e2e8f0')
       .attr('font-size', '11px')
       .attr('font-weight', '500')
       .attr('opacity', d => d.isGhost ? 0.6 : 1)
-      .style('pointer-events', 'none');
+      .style('pointer-events', 'none')
+      .selectAll('tspan')
+      .data(d => labels.get(d.id)!.lines)
+      .enter().append('tspan')
+      .attr('x', 0)
+      .attr('y', (_, line) => LABEL_OFFSET + line * LABEL_LINE_HEIGHT)
+      .text(line => line);
 
     node.append('text')
       .attr('class', 'node-progress')
@@ -525,18 +591,27 @@ const NetworkGraphView = () => {
     node.attr('transform', d => `translate(${d.x},${d.y})`);
 
     // Zoom behavior
+    // Start with the whole graph in view. A graph wider or taller than the
+    // canvas is scaled down to fit; one that fits is shown at full size.
+    const fit = fitTransform(bounds, width, height);
     const zoom = d3.zoom<SVGSVGElement, unknown>()
-      .scaleExtent([0.5, 3])
+      .scaleExtent([Math.min(0.5, fit.k), 3])
       .on('zoom', (event) => {
         g.attr('transform', event.transform);
+        const percent = Math.round(event.transform.k * 100);
+        setZoomPercent((current) => (current === percent ? current : percent));
       });
 
+    zoomRef.current = zoom;
+    fitRef.current = fit;
     svg.call(zoom);
+    svg.call(zoom.transform, d3.zoomIdentity.translate(fit.x, fit.y).scale(fit.k));
 
     return () => {
       simulation.stop();
     };
-  }, [tasks]); // Only re-run when tasks change (not selection!)
+    // Re-run when tasks change or the canvas is resized (not on selection!)
+  }, [tasks, canvasSize.width, canvasSize.height, selectTask, setLifecycleTask]);
 
   // Update visual properties when time or selection changes
   useEffect(() => {
@@ -605,9 +680,56 @@ const NetworkGraphView = () => {
       .attr('opacity', (d) => (linkedIds.has(d.id) ? 0.9 : 0));
   }, [hoveredGhostId, ghostToImpls]);
 
+  // Toolbar zoom: the same zoom the mouse wheel drives, for people who do not
+  // scroll to zoom and for getting back after panning away.
+  const zoomBy = (factor: number) => {
+    if (!svgRef.current || !zoomRef.current) return;
+    d3.select(svgRef.current).transition().duration(150).call(zoomRef.current.scaleBy, factor);
+  };
+  const zoomToFit = () => {
+    if (!svgRef.current || !zoomRef.current || !fitRef.current) return;
+    const { k, x, y } = fitRef.current;
+    d3.select(svgRef.current)
+      .transition()
+      .duration(200)
+      .call(zoomRef.current.transform, d3.zoomIdentity.translate(x, y).scale(k));
+  };
+
   return (
     <div className="network-graph-view">
-      <ViewModeToggle />
+      <div className="graph-toolbar">
+        <ViewModeToggle />
+        <div className="zoom-controls" role="group" aria-label="Graph zoom">
+          <span className="zoom-label">Zoom</span>
+          <button
+            type="button"
+            className="zoom-button"
+            onClick={() => zoomBy(1 / 1.3)}
+            aria-label="Zoom out"
+            title="Zoom out"
+          >
+            −
+          </button>
+          <span className="zoom-percent" aria-live="polite">{zoomPercent}%</span>
+          <button
+            type="button"
+            className="zoom-button"
+            onClick={() => zoomBy(1.3)}
+            aria-label="Zoom in"
+            title="Zoom in"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            className="zoom-button zoom-fit"
+            onClick={zoomToFit}
+            title="Show the whole graph"
+          >
+            Fit
+          </button>
+        </div>
+      </div>
       {designTasks.length > 0 && (
         <div className="design-origins-strip">
           <div className="strip-label">Design Origins</div>
@@ -640,8 +762,22 @@ const NetworkGraphView = () => {
         </div>
       )}
       <div className="network-graph-body">
-      <svg ref={svgRef} className="network-svg" />
-      <div className="legend">
+      <aside
+        className={`legend ${legendOpen ? 'open' : 'collapsed'}`}
+        aria-label="Graph legend"
+      >
+        <button
+          type="button"
+          className="legend-toggle"
+          onClick={toggleLegend}
+          aria-expanded={legendOpen}
+          title={legendOpen ? 'Hide the legend' : 'Show the legend'}
+        >
+          <span className="legend-toggle-label">Legend</span>
+          <span className="legend-toggle-icon" aria-hidden>{legendOpen ? '‹' : '›'}</span>
+        </button>
+        {legendOpen && (
+        <div className="legend-sections">
         <div className="legend-section">
           <div className="legend-title">Status</div>
           <div className="legend-item">
@@ -690,7 +826,10 @@ const NetworkGraphView = () => {
             <span>Redundant dep</span>
           </div>
         </div>
-      </div>
+        </div>
+        )}
+      </aside>
+      <svg ref={svgRef} className="network-svg" />
       </div>
 
     </div>
