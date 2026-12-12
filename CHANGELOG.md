@@ -66,6 +66,11 @@ minimum compatible Marcus version.
   On real data a 56-task project's snapshot held 82,601 events and weighed 26.3 MB; it now holds the 38 that are about its tasks and weighs 0.25 MB.
   The task panel, which lists the events of the task you click, was always empty; for a five-task project it now lists 13 events across three tasks.
   An event that names no task is no longer shown, because nothing in it says which project it belongs to.
+- **The "Cost by agent" chart no longer shows the same agent twice under one name.**
+  The cost summary has one entry per agent and role, so an agent that worked tasks and also had Marcus make model calls on its behalf has two.
+  The chart drew both under the agent's name alone and gave both the same React key, so the name appeared twice with only the bar colour to tell the rows apart, and React logged a duplicate-key warning on every render.
+  Such an agent's rows now read `agent_1 · worker` and `agent_1 · planner`, every row has its own key and a tooltip with its cost and event count, and the label column widens to fit the longest label.
+  On a real three-agent project the chart had 3 repeated names and logged 9 warnings in 12 seconds; it now has none of either.
 
 ### Removed
 - **The six `/api/historical/*` endpoints and the Marcus code they imported.**
