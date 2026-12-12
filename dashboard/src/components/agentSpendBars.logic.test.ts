@@ -13,10 +13,15 @@ import { describe, expect, it } from 'vitest';
 import type { AgentSlice } from '../services/costService';
 import {
   LABEL_CHAR_WIDTH,
+  MAX_LABEL_CHARS,
+  MAX_LABEL_COLUMN,
   MIN_LABEL_COLUMN,
   agentRows,
   labelColumnWidth,
 } from './agentSpendBars.logic';
+
+/** An agent id far longer than the label column can show. */
+const LONG_ID = 'agent_' + 'x'.repeat(120);
 
 function makeSlice(over: Partial<AgentSlice>): AgentSlice {
   return {
@@ -87,6 +92,36 @@ describe('agentRows', () => {
     expect(planner.title).toBe('agent_1, planner: $0.0080 in 3 events');
   });
 
+  it('shortens a label that is too long for the column', () => {
+    const [row] = agentRows([makeSlice({ agent_id: LONG_ID })]);
+
+    expect(row.label.length).toBe(MAX_LABEL_CHARS);
+  });
+
+  it('marks a shortened label with an ellipsis', () => {
+    const [row] = agentRows([makeSlice({ agent_id: LONG_ID })]);
+
+    expect(row.label.endsWith('…')).toBe(true);
+  });
+
+  it('keeps the role on a shortened label, so two rows of one agent still differ', () => {
+    const labels = agentRows([
+      makeSlice({ agent_id: LONG_ID, role: 'worker', cost_usd: 2 }),
+      makeSlice({ agent_id: LONG_ID, role: 'planner', cost_usd: 1 }),
+    ]).map((r) => r.label);
+
+    expect(labels.map((l) => l.slice(l.indexOf('…')))).toEqual([
+      '… · worker',
+      '… · planner',
+    ]);
+  });
+
+  it('keeps the whole agent id in the tooltip of a shortened label', () => {
+    const [row] = agentRows([makeSlice({ agent_id: LONG_ID })]);
+
+    expect(row.title.startsWith(`${LONG_ID}, worker:`)).toBe(true);
+  });
+
   it('writes "1 event", not "1 events"', () => {
     const [row] = agentRows([makeSlice({ agent_id: 'agent_1', cost_usd: 0.0024, events: 1 })]);
 
@@ -109,5 +144,15 @@ describe('labelColumnWidth', () => {
     const longest = 'agent_unicorn_1 · planner'.length;
 
     expect(labelColumnWidth(rows)).toBeGreaterThanOrEqual(longest * LABEL_CHAR_WIDTH);
+  });
+
+  it('never grows past the maximum, however long an agent id is', () => {
+    const rows = agentRows([makeSlice({ agent_id: LONG_ID })]);
+
+    expect(labelColumnWidth(rows)).toBeLessThanOrEqual(MAX_LABEL_COLUMN);
+  });
+
+  it('leaves at least half of a 640-unit chart for the bars and the cost', () => {
+    expect(MAX_LABEL_COLUMN).toBeLessThanOrEqual(320);
   });
 });

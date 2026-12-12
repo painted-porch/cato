@@ -14,8 +14,19 @@ import type { AgentSlice } from '../services/costService';
 export const LABEL_CHAR_WIDTH = 7.3;
 /** The label column is never narrower than this many viewBox units. */
 export const MIN_LABEL_COLUMN = 140;
+/**
+ * The label column is never wider than this many viewBox units: half of the
+ * chart's 640, so the bars and the cost always keep the other half.
+ */
+export const MAX_LABEL_COLUMN = 320;
 /** Gap between the end of a label and the start of its bar. */
 const LABEL_GAP = 16;
+/** The longest label the widest column can show; longer ones are shortened. */
+export const MAX_LABEL_CHARS = Math.floor(
+  (MAX_LABEL_COLUMN - LABEL_GAP) / LABEL_CHAR_WIDTH,
+);
+/** Marks a shortened agent id. */
+const ELLIPSIS = '…';
 
 /** One row of the chart. */
 export interface AgentRow {
@@ -41,11 +52,31 @@ export function formatUsd(value: number): string {
 }
 
 /**
+ * Build one row's label, shortening the agent id when the label is too long.
+ *
+ * Only the agent id is cut, and an ellipsis marks the cut. The role, when the
+ * label carries one, is always kept whole, because it is what tells two rows
+ * of one agent apart.
+ *
+ * @param agentId - the agent's id
+ * @param role - the role to add after the id, or `null` for the id alone
+ * @returns a label of at most `MAX_LABEL_CHARS` characters
+ */
+function rowLabel(agentId: string, role: string | null): string {
+  const suffix = role === null ? '' : ` · ${role}`;
+  const full = `${agentId}${suffix}`;
+  if (full.length <= MAX_LABEL_CHARS) return full;
+  const room = Math.max(1, MAX_LABEL_CHARS - suffix.length - ELLIPSIS.length);
+  return `${agentId.slice(0, room)}${ELLIPSIS}${suffix}`;
+}
+
+/**
  * Turn the summary's agent slices into the chart's rows.
  *
  * Rows are ordered from the most expensive to the least. An agent with one
  * slice is labelled by its id alone; an agent with several has the role added
- * to every one of its rows, so no two rows read the same.
+ * to every one of its rows, so no two rows read the same. A label too long
+ * for the chart is shortened; the tooltip always carries the whole id.
  *
  * @param agents - the `by_agent` slices of a cost summary
  * @returns one row per slice, each with a unique key
@@ -66,7 +97,7 @@ export function agentRows(agents: AgentSlice[]): AgentRow[] {
     const shared = (slicesPerAgent.get(slice.agent_id) ?? 0) > 1;
     return {
       key: seen === 0 ? base : `${base}|${seen}`,
-      label: shared ? `${slice.agent_id} · ${slice.role}` : slice.agent_id,
+      label: rowLabel(slice.agent_id, shared ? slice.role : null),
       title:
         `${slice.agent_id}, ${slice.role}: ${formatUsd(slice.cost_usd)} ` +
         `in ${slice.events} ${slice.events === 1 ? 'event' : 'events'}`,
@@ -79,9 +110,11 @@ export function agentRows(agents: AgentSlice[]): AgentRow[] {
  * Width the label column needs so that no label is cut off.
  *
  * @param rows - the chart's rows
- * @returns a width in viewBox units, at least `MIN_LABEL_COLUMN`
+ * @returns a width in viewBox units, from `MIN_LABEL_COLUMN` to
+ *   `MAX_LABEL_COLUMN`
  */
 export function labelColumnWidth(rows: AgentRow[]): number {
   const longest = rows.reduce((max, row) => Math.max(max, row.label.length), 0);
-  return Math.max(MIN_LABEL_COLUMN, Math.ceil(longest * LABEL_CHAR_WIDTH) + LABEL_GAP);
+  const needed = Math.ceil(longest * LABEL_CHAR_WIDTH) + LABEL_GAP;
+  return Math.min(MAX_LABEL_COLUMN, Math.max(MIN_LABEL_COLUMN, needed));
 }
