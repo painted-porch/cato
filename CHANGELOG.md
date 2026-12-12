@@ -32,6 +32,8 @@ minimum compatible Marcus version.
 - **`Aggregator` auto-detection now uses the shared resolver.** Its previous
   fallback assumed Cato was a subdirectory of Marcus (a leftover from when
   Cato lived in the Marcus repo) and silently pointed at the Cato root.
+- **The dashboard's own tests now run in CI.**
+  The `Test Suite` workflow has a `Dashboard tests` job that installs the frontend, type-checks it and runs its Vitest suite; until now those tests ran only on a developer's machine.
 
 ### Fixed
 - **Cato now fails loudly when Marcus cannot be located** instead of serving
@@ -48,6 +50,16 @@ minimum compatible Marcus version.
   The launcher also asked "is anything listening on the configured port?" to decide whether its frontend was up, so another program on that port counted as Cato's dashboard.
   The port is now written once, in `config.json` (`frontend.port`, 5847), and `dashboard/vite.config.ts` reads it from there.
   The launcher finds this checkout's own dev server by its path, asks the operating system which port it listens on, and prints that.
+- **Task labels in the network graph no longer run into each other, and the legend no longer covers the graph.**
+  Nodes were placed by dividing the canvas evenly, with no regard for how wide a label is, so two nodes 40 pixels apart sat under labels 135 pixels wide; in a dense view the text was an unreadable smear.
+  The legend was drawn on top of the canvas and hid whatever was laid out beneath it.
+  Measured on a real 56-task project across nine window-and-view combinations: 372 overlapping label pairs, 250 labels drawn over another node and 86 nodes under the legend before; 0, 0 and 0 after.
+  Labels now wrap onto two lines, nodes in a layer are pushed apart until each has the room its own label needs, and a graph too large for the canvas is scaled to fit (`dashboard/src/components/networkGraph.layout.ts`).
+  The legend is a side panel that can be closed, and the toolbar has zoom out, zoom in and Fit buttons.
+  A node's full name is its tooltip.
+- **The network graph is no longer rebuilt on every render.**
+  It was torn down and redrawn each time the component rendered, for example when the pointer moved over a design-origin pill, which also threw away the user's zoom and pan.
+  It is now rebuilt when the tasks or the canvas size change.
 
 ### Removed
 - **The six `/api/historical/*` endpoints and the Marcus code they imported.**
