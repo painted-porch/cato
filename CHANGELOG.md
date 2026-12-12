@@ -37,6 +37,11 @@ minimum compatible Marcus version.
 - **Cato now fails loudly when Marcus cannot be located** instead of serving
   an empty dashboard. A no-arg `Aggregator()` and backend startup raise a
   clear error directing the user to set `MARCUS_ROOT` or run `./cato`.
+- **A project's task graph no longer changes each time it is drawn.**
+  Cato keeps the parsed `subtasks.json` in memory between snapshots, and the snapshot pipeline edited those cached task records in place.
+  One step hands a parent's dependencies to its first subtask, the one with no dependencies; after it had run once that subtask had dependencies, so the next snapshot picked another subtask and added the edges again.
+  On a real 56-task project the graph had 95 dependency edges on the first snapshot, 107 on the second and 117 from the third on, so a dashboard that had been open for a while drew arrows, bottleneck rings and redundant-dependency marks that a freshly started one did not.
+  The pipeline now works on copies of the project's subtasks (`cato_src/core/aggregator.py`), and `tests/test_snapshot_repeatable.py` holds it to one rule: the answer does not depend on what was asked before.
 
 ### Removed
 - **The six `/api/historical/*` endpoints and the Marcus code they imported.**

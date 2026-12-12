@@ -17,6 +17,7 @@ Performance:
 - All calculations done once (vs recalculated on every render)
 """
 
+import copy
 import json
 import logging
 import sqlite3
@@ -218,6 +219,10 @@ class Aggregator:
         The file is rewritten atomically by Marcus (temp + rename), so an
         mtime+size match means the content is identical. This avoids paying
         ~150ms of JSON parse on every snapshot when nothing changed.
+
+        The returned records are the cache's own objects, handed to every
+        caller. Read them; never edit them. A caller that enriches a record
+        copies it first, or the edit shows up in every later snapshot.
         """
         subtasks_file = root / "data" / "marcus_state" / "subtasks.json"
         if not subtasks_file.exists():
@@ -1543,10 +1548,15 @@ class Aggregator:
             candidates = seen_ids
 
             # Step 3: Read subtasks.json (mtime-cached) and filter by parent
+            # The cached records are shared by every snapshot this process
+            # builds, and the steps below (timings, parent dependencies) edit
+            # the records they are given. Work on copies of this project's
+            # subtasks, so a later snapshot starts from what the file says and
+            # not from what an earlier snapshot left behind.
             all_subtasks = self._load_subtasks_json_cached(root)
             candidate_id_strs = {str(c) for c in candidates}
             project_subtasks = [
-                t
+                copy.deepcopy(t)
                 for t in all_subtasks
                 if str(t.get("parent_task_id") or "") in candidate_id_strs
             ]
