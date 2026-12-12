@@ -2,7 +2,10 @@
  * Horizontal bar chart of per-agent spend in the active experiment.
  *
  * Renders one row per ``AgentSlice`` from the experiment summary, sorted
- * by ``cost_usd`` descending. Uses D3 to compute the scale and React to
+ * by ``cost_usd`` descending. The summary has one slice per agent and
+ * role, so an agent with both worker and planner cost has two rows; the
+ * row logic in ``agentSpendBars.logic.ts`` gives each its own key and a
+ * label that names the role. Uses D3 to compute the scale and React to
  * render the SVG primitives — same hybrid the rest of Cato uses
  * (NetworkGraphView, AgentSwimLanesView).
  */
@@ -10,6 +13,7 @@
 import { useMemo } from 'react';
 import * as d3 from 'd3';
 import type { AgentSlice } from '../services/costService';
+import { agentRows, formatUsd, labelColumnWidth } from './agentSpendBars.logic';
 import './AgentSpendBars.css';
 
 interface Props {
@@ -20,7 +24,7 @@ interface Props {
   onAgentClick?: (agentId: string) => void;
 }
 
-const MARGIN = { top: 8, right: 64, bottom: 8, left: 140 };
+const MARGIN = { top: 8, right: 64, bottom: 8 };
 const ROW_HEIGHT = 28;
 
 const ROLE_COLORS: Record<string, string> = {
@@ -31,30 +35,23 @@ const ROLE_COLORS: Record<string, string> = {
   subagent: '#8b5cf6',    // violet
 };
 
-function formatUsd(v: number): string {
-  if (v >= 1) return `$${v.toFixed(2)}`;
-  return `$${v.toFixed(4)}`;
-}
-
 const AgentSpendBars = ({ agents, height, onAgentClick }: Props) => {
-  // Sort defensively — backend already orders by cost_usd DESC but the
+  // Sorted defensively — backend already orders by cost_usd DESC but the
   // parent may have remapped.
-  const sorted = useMemo(
-    () => [...agents].sort((a, b) => b.cost_usd - a.cost_usd),
-    [agents],
-  );
+  const rows = useMemo(() => agentRows(agents), [agents]);
 
   const totalHeight =
-    height ?? sorted.length * ROW_HEIGHT + MARGIN.top + MARGIN.bottom;
+    height ?? rows.length * ROW_HEIGHT + MARGIN.top + MARGIN.bottom;
   const width = 640;
-  const innerWidth = width - MARGIN.left - MARGIN.right;
+  const marginLeft = labelColumnWidth(rows);
+  const innerWidth = width - marginLeft - MARGIN.right;
 
   const xScale = useMemo(() => {
-    const maxCost = d3.max(sorted, (d) => d.cost_usd) ?? 0.0001;
+    const maxCost = d3.max(rows, (d) => d.slice.cost_usd) ?? 0.0001;
     return d3.scaleLinear().domain([0, maxCost]).range([0, innerWidth]);
-  }, [sorted, innerWidth]);
+  }, [rows, innerWidth]);
 
-  if (sorted.length === 0) {
+  if (rows.length === 0) {
     return (
       <div className="agent-spend-empty">
         No agent activity yet — events will appear when the next worker turn lands.
@@ -72,19 +69,21 @@ const AgentSpendBars = ({ agents, height, onAgentClick }: Props) => {
       role="img"
       aria-label="Per-agent spend"
     >
-      <g transform={`translate(${MARGIN.left},${MARGIN.top})`}>
-        {sorted.map((a, i) => {
+      <g transform={`translate(${marginLeft},${MARGIN.top})`}>
+        {rows.map((row, i) => {
+          const a = row.slice;
           const y = i * ROW_HEIGHT;
           const barWidth = xScale(a.cost_usd);
           const color = ROLE_COLORS[a.role] ?? '#64748b';
           return (
             <g
-              key={a.agent_id}
+              key={row.key}
               className="agent-spend-row"
               transform={`translate(0,${y})`}
               onClick={() => onAgentClick?.(a.agent_id)}
               style={{ cursor: onAgentClick ? 'pointer' : 'default' }}
             >
+              <title>{row.title}</title>
               <text
                 className="agent-label"
                 x={-8}
@@ -92,7 +91,7 @@ const AgentSpendBars = ({ agents, height, onAgentClick }: Props) => {
                 textAnchor="end"
                 dominantBaseline="middle"
               >
-                {a.agent_id}
+                {row.label}
               </text>
               <rect
                 x={0}
