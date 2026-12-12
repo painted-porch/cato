@@ -3735,20 +3735,57 @@ class Aggregator:
         tasks_by_id: Dict[str, Dict[str, Any]],
         agents_by_id: Dict[str, Dict[str, Any]],
     ) -> List[Event]:
-        """Build denormalized Event objects."""
+        """
+        Build the timeline events that belong to this snapshot's tasks.
+
+        Marcus writes each agent event as ``timestamp``, ``event_type`` and
+        ``data``; the task and the agent the event is about are inside
+        ``data`` (``task_id``, and ``agent_id`` or ``worker_id``). Lines from
+        an older Marcus carry them at the top instead, so both places are
+        read.
+
+        An event is kept only when it names a task this snapshot holds. An
+        event about another project's task is left out, and so is an event
+        that names no task at all: nothing in it says which project it
+        belongs to, and the dashboard shows events only under a task.
+
+        Parameters
+        ----------
+        event_dicts : List[Dict[str, Any]]
+            Raw event lines from every configured root.
+        task_ids : Set[str]
+            IDs of the tasks in this snapshot.
+        tasks_by_id : Dict[str, Dict[str, Any]]
+            Task lookup, for the event's task name.
+        agents_by_id : Dict[str, Dict[str, Any]]
+            Agent lookup, for the event's agent name.
+
+        Returns
+        -------
+        List[Event]
+            One event per kept line, in the order the lines were given.
+        """
         events: List[Event] = []
 
         for event_data in event_dicts:
-            # Skip if not related to our filtered tasks
-            task_id = event_data.get("task_id")
-            if task_id and task_id not in task_ids:
+            data = event_data.get("data")
+            if not isinstance(data, dict):
+                data = {}
+
+            task_id = event_data.get("task_id") or data.get("task_id")
+            if not task_id or str(task_id) not in task_ids:
                 continue
+            task_id = str(task_id)
 
             timestamp = self._parse_timestamp(event_data.get("timestamp"))
             if not timestamp:
                 continue
 
-            agent_id = event_data.get("agent_id")
+            agent_id = (
+                event_data.get("agent_id")
+                or data.get("agent_id")
+                or data.get("worker_id")
+            )
             agent_name = None
             if agent_id and agent_id in agents_by_id:
                 agent_name = agents_by_id[agent_id]["name"]
@@ -3765,7 +3802,7 @@ class Aggregator:
                 agent_name=agent_name,
                 task_id=task_id,
                 task_name=task_name,
-                data=event_data.get("data", {}),
+                data=data,
             )
             events.append(event)
 
