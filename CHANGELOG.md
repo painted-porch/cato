@@ -60,6 +60,12 @@ minimum compatible Marcus version.
 - **The network graph is no longer rebuilt on every render.**
   It was torn down and redrawn each time the component rendered, for example when the pointer moved over a design-origin pill, which also threw away the user's zoom and pan.
   It is now rebuilt when the tasks or the canvas size change.
+- **A snapshot's timeline events are the events about its own tasks.**
+  Marcus writes each agent event with the task and the agent inside the line's `data`; Cato looked for them at the top of the line, where they never are.
+  So no event was ever tied to a task or an agent, none was ever left out, and every project's snapshot carried every event on disk.
+  On real data a 56-task project's snapshot held 82,601 events and weighed 26.3 MB; it now holds the 38 that are about its tasks and weighs 0.25 MB.
+  The task panel, which lists the events of the task you click, was always empty; for a five-task project it now lists 13 events across three tasks.
+  An event that names no task is no longer shown, because nothing in it says which project it belongs to.
 
 ### Removed
 - **The six `/api/historical/*` endpoints and the Marcus code they imported.**
