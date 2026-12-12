@@ -74,15 +74,6 @@ minimum compatible Marcus version.
   `backend/api.py` now imports no Marcus module at all; it had imported `src.analysis.aggregator`, `src.analysis.post_project_analyzer`, `src.analysis.query_api` and `src.core.project_registry`.
   `tests/test_backend_api_door.py` fails if one is imported again or a historical route comes back.
   The cost routes in `backend/cost_routes.py` still import Marcus's cost modules; that is a separate change.
-- **The transcript sweep: Cato no longer reads Claude Code transcripts or adds rows to Marcus's cost ledger.**
-  While the Cost tab was open, every 30 seconds, Cato read every transcript under `~/.claude/projects/` and wrote a cost row for each model call it could tie to a Marcus project.
-  It did that with Marcus's own `WorkerJSONLIngester`, imported from the Marcus checkout, so a cost number could depend on whether a dashboard happened to be open.
-  Marcus's kernel contract gives cost a different way in: each worker reports its own model calls on `report_task_progress` (section 7), and a reader such as Cato opens the ledger read-only (section 8).
-  Run against a copy of a real ledger of 986,363 rows on 2026-12-12, the sweep read 2,026 transcript files in 21 seconds and added 0 rows, because every call it found had already been reported by the worker that made it.
-  Removed: `POST /api/cost/ingest`, `backend/cost_ingest.py`, and the dashboard's call to it.
-  The Cost tab shows the same numbers as before for every row already in a ledger.
-  A run whose workers do not report their own cost will show planner cost only; Marcus issue #958 moves the transcript reader into the `marcus-software` extension for such runs.
-  `tests/test_cost_no_transcript_sweep.py` fails if the route or the import comes back, and names the two ledger writes Cato can still make (a budget cap and a model price) and the three Marcus modules it still imports.
 
 ## [0.3.4] - 2026-05-17
 

@@ -216,9 +216,9 @@ def get_store() -> Any:
     """Yield a :class:`CostStore` for the first configured cost source.
 
     Tests override this via ``app.dependency_overrides`` to point at a
-    tmp database. Write endpoints (budget, prices) that don't yet know
-    which instance owns a given project keep using this single-store form;
-    see :func:`get_stores` for the multi-source read path.
+    tmp database. Write endpoints (budget, prices, ingest) that don't yet
+    know which instance owns a given project keep using this single-store
+    form; see :func:`get_stores` for the multi-source read path.
 
     Raises
     ------
@@ -470,6 +470,25 @@ class PriceCreateRequest(BaseModel):
 
 
 router = APIRouter(prefix="/api/cost", tags=["cost"])
+
+
+@router.post("/ingest")  # type: ignore[misc]
+def trigger_ingest(
+    stores: List[Tuple[str, Any]] = Depends(get_stores),
+) -> Dict[str, Any]:
+    """Sweep ``~/.claude/projects/`` and ingest any new worker session events.
+
+    Marcus's :class:`WorkerJSONLIngester` is idempotent (UUID-dedupes
+    per process) so calling this on every dashboard load is safe. Each
+    session is routed to whichever configured source already owns its
+    project (cato#52), so worker events never land in a different
+    database than that project's planner events.
+    Returns a small summary so the UI can show "X new events ingested
+    from Y files" if it wants.
+    """
+    from backend.cost_ingest import run_ingest
+
+    return run_ingest(stores)
 
 
 @router.get("/projects")  # type: ignore[misc]
