@@ -60,7 +60,7 @@ const CostDashboard = () => {
   const projectId = canonicalProjectId(globalProjectId);
 
   // Cato only reads the cost ledger. Marcus writes the rows, from what each
-  // worker reports about its own model calls. The unassigned total in the
+  // worker, or the launcher that ran it, reports. The unassigned total in the
   // header is re-read every 30 seconds; each tab below does its own reading.
   useEffect(() => {
     let cancelled = false;

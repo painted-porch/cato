@@ -6,12 +6,14 @@ each time the Cost tab was open, every 30 seconds, and write a cost row for
 each model call it found into Marcus's cost ledger (``costs.db``). It did that
 with Marcus's own ``WorkerJSONLIngester``, imported from the Marcus checkout.
 
-The kernel contract (``docs/architecture/kernel-contract.md`` in Marcus) gives
-cost a different way in: a worker reports its own calls on
-``report_task_progress`` (section 7), and a reader such as Cato opens the
-ledger read-only and never writes it (section 8). Decided 2026-12-12: Cato
-drops the sweep and nobody takes it over as a standing job. Marcus issue #958
-then moves the transcript reader out of the kernel, which would have broken
+Cost now reaches the ledger through Marcus's own tools (kernel contract,
+``docs/architecture/kernel-contract.md`` in Marcus, section 7): a worker may
+put its calls on ``report_task_progress``, and the software launcher reports
+each Claude Code session's totals with ``report_cost`` (Marcus #1116 and
+#1120). A reader such as Cato opens the ledger read-only and never writes it
+(section 8). A real run on 2026-12-19 showed every session's totals arriving
+that way, and Larry then decided that Cato stops writing cost. Marcus issue
+#958 moves the transcript reader out of the kernel, which would have broken
 this import.
 
 These tests keep the sweep removed, name the two ledger writes Cato can still
