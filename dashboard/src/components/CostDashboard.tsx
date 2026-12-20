@@ -13,11 +13,10 @@
  * tied to the active project.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useVisualizationStore } from '../store/visualizationStore';
 import {
   fetchUnassignedTotals,
-  triggerIngest,
   type UnassignedTotals,
 } from '../services/costService';
 import BudgetTab from './BudgetTab';
@@ -60,27 +59,13 @@ const CostDashboard = () => {
   );
   const projectId = canonicalProjectId(globalProjectId);
 
-  // First-paint perf: triggerIngest sweeps ~/.claude/projects/<sess>.jsonl
-  // and was previously awaited before initial render. Now we fire in
-  // the background; the next 30s poll picks up any new rows.
-  const ingestInFlight = useRef(false);
+  // Cato only reads the cost ledger. Marcus writes the rows, from what each
+  // worker, or the launcher that ran it, reports. The unassigned total in the
+  // header is re-read every 30 seconds; each tab below does its own reading.
   useEffect(() => {
     let cancelled = false;
 
-    const fireIngestInBackground = () => {
-      if (ingestInFlight.current) return;
-      ingestInFlight.current = true;
-      triggerIngest()
-        .catch(() => {
-          // non-fatal — picker still shows whatever was already in the DB
-        })
-        .finally(() => {
-          ingestInFlight.current = false;
-        });
-    };
-
     const load = async () => {
-      fireIngestInBackground();
       try {
         const una = await fetchUnassignedTotals();
         if (!cancelled) setUnassigned(una);
